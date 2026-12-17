@@ -668,7 +668,7 @@ func TestLaunchChromiumAssemblesProxyFingerprintArgsWithoutLaunchingBrowser(t *t
 		"--fingerprint-platform=Win32",
 		"--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/150.0.0.0 Safari/537.36",
 		"--fingerprint-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/150.0.0.0 Safari/537.36",
-		"--fingerprint-ua-full-version=150.0.0.0",
+		"--fingerprint-ua-full-version=150.0.7871.101",
 		"--fingerprint-ua-platform=Windows",
 		"--fingerprint-ua-architecture=x86",
 		"--fingerprint-ua-bitness=64",
@@ -677,7 +677,7 @@ func TestLaunchChromiumAssemblesProxyFingerprintArgsWithoutLaunchingBrowser(t *t
 		"--fingerprint-ua-model=",
 		"--fingerprint-ua-form-factors=",
 		"--fingerprint-sec-ch-ua=\"Not;A=Brand\";v=\"8\", \"Chromium\";v=\"150\"",
-		"--fingerprint-sec-ch-ua-full-version-list=\"Not;A=Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"150.0.0.0\"",
+		"--fingerprint-sec-ch-ua-full-version-list=\"Not;A=Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"150.0.7871.101\"",
 		"--fingerprint-accept-language=en-US,en",
 		"--fingerprint-hardware-concurrency=8",
 		"--fingerprint-device-memory=8",
@@ -717,19 +717,20 @@ func TestLaunchChromiumAssemblesProxyFingerprintArgsWithoutLaunchingBrowser(t *t
 		t.Fatalf("launch env = %#v, want TZ and BROWSEFORGE_INTL_LOCALE", browserType.options.Env)
 	}
 	for key, want := range map[string]string{
-		"User-Agent":                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/150.0.0.0 Safari/537.36",
-		"Accept-Language":             "en-US,en",
-		"Sec-CH-UA":                   "\"Not;A=Brand\";v=\"8\", \"Chromium\";v=\"150\"",
-		"Sec-CH-UA-Full-Version-List": "\"Not;A=Brand\";v=\"8.0.0.0\", \"Chromium\";v=\"150.0.0.0\"",
-		"Sec-CH-UA-Platform":          "\"Windows\"",
-		"Sec-CH-UA-Platform-Version":  "\"10.0.0\"",
-		"Sec-CH-UA-Arch":              "\"x86\"",
-		"Sec-CH-UA-Bitness":           "\"64\"",
-		"Sec-CH-UA-Mobile":            "?0",
-		"Sec-CH-Lang":                 "en-US,en",
+		"User-Agent":         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/150.0.0.0 Safari/537.36",
+		"Accept-Language":    "en-US,en",
+		"Sec-CH-UA":          "\"Not;A=Brand\";v=\"8\", \"Chromium\";v=\"150\"",
+		"Sec-CH-UA-Platform": "\"Windows\"",
+		"Sec-CH-UA-Mobile":   "?0",
 	} {
 		if got := browserType.options.ExtraHttpHeaders[key]; got != want {
 			t.Fatalf("extra HTTP header %s = %q, want %q", key, got, want)
+		}
+	}
+	// High-entropy hints only after Accept-CH; Sec-CH-Lang never.
+	for _, key := range []string{"Sec-CH-UA-Full-Version-List", "Sec-CH-UA-Platform-Version", "Sec-CH-UA-Arch", "Sec-CH-UA-Bitness", "Sec-CH-UA-Model", "Sec-CH-UA-Form-Factors", "Sec-CH-Lang"} {
+		if got, ok := browserType.options.ExtraHttpHeaders[key]; ok {
+			t.Fatalf("extra HTTP header %s = %q sent unasked", key, got)
 		}
 	}
 	nativeConfigPath := filepath.Join(profileDir, "browser-data", "BrowseForgeNative", "persona.json")
@@ -929,8 +930,8 @@ func TestResolveChromiumFingerprintPlatformUsesNativeLinuxArch(t *testing.T) {
 		want   string
 	}{
 		{name: "auto linux amd64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "auto"}, goos: "linux", goarch: "amd64", want: "Linux x86_64"},
-		{name: "auto linux arm64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "auto"}, goos: "linux", goarch: "arm64", want: "Linux aarch64"},
-		{name: "explicit linux arm64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "linux"}, goos: "linux", goarch: "arm64", want: "Linux aarch64"},
+		{name: "auto linux arm64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "auto"}, goos: "linux", goarch: "arm64", want: "Linux x86_64"},
+		{name: "explicit linux arm64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "linux"}, goos: "linux", goarch: "arm64", want: "Linux x86_64"},
 		{name: "explicit windows on arm64", policy: &config.CloakBrowserConfig{FingerprintPlatform: "windows"}, goos: "linux", goarch: "arm64", want: "Win32"},
 	}
 
@@ -980,7 +981,7 @@ func TestChromiumLaunchPersonaPlatformMappings(t *testing.T) {
 		{
 			name:     "linux arm64",
 			platform: "Linux aarch64",
-			want:     browseForgeNativePlatform{OS: "linux", Arch: "arm", Platform: "Linux aarch64", PlatformCH: "Linux", Bitness: "64", FormFactors: desktop},
+			want:     browseForgeNativePlatform{OS: "linux", Arch: "arm", Platform: "Linux x86_64", PlatformCH: "Linux", Bitness: "64", FormFactors: desktop},
 		},
 	}
 
@@ -1098,7 +1099,7 @@ func TestBrowseForgePersonaContractRejectsIncoherentTuples(t *testing.T) {
 				cfg.Browser.ClientHints = chromiumClientHints(cfg.Browser.UserAgent, x86Platform, chromiumBrandVersions(chromiumVersionFromUserAgent(cfg.Browser.UserAgent)))
 				cfg.Browser.ClientHints.Architecture = "arm"
 			},
-			wantErr: "x64 user-agent",
+			wantErr: "Sec-CH-UA-Arch",
 		},
 		{
 			name: "zh-TW locale without CJK font profile",
@@ -1493,11 +1494,11 @@ func TestChromiumLaunchPersonaRepairsIncompatiblePoolValues(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build persona: %v", err)
 			}
-			if !strings.Contains(persona.Native.Browser.UserAgent, "Linux aarch64") {
-				t.Fatalf("user agent = %q, want Linux arm64 repair", persona.Native.Browser.UserAgent)
+			if !strings.Contains(persona.Native.Browser.UserAgent, "X11; Linux x86_64") || !strings.Contains(persona.Native.Browser.UserAgent, "Chrome/150.0.0.0") {
+				t.Fatalf("user agent = %q, want the reduced Linux UA", persona.Native.Browser.UserAgent)
 			}
-			if persona.Native.Platform.Platform != "Linux aarch64" || persona.Native.Platform.Arch != "arm" {
-				t.Fatalf("platform = %#v, want Linux aarch64/arm", persona.Native.Platform)
+			if persona.Native.Platform.Platform != "Linux x86_64" || persona.Native.Platform.Arch != "arm" {
+				t.Fatalf("platform = %#v, want Linux x86_64/arm", persona.Native.Platform)
 			}
 			if got := persona.Native.Locale.AcceptLanguage; got != "zh-TW,zh;q=0.9" {
 				t.Fatalf("accept language = %q, want zh-TW repair", got)
@@ -1516,7 +1517,7 @@ func TestChromiumLaunchPersonaRepairsIncompatiblePoolValues(t *testing.T) {
 }
 
 func TestChromiumLaunchPersonaUsesDeterministicFontsWithoutExplicitCorpus(t *testing.T) {
-	const linuxArmUA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
+	const linuxArmUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36" // reduced: the same on arm64
 	persona, err := buildChromiumLaunchPersona(
 		&profile.Profile{
 			ID:        "compatible-pool",
@@ -1843,13 +1844,13 @@ func TestEffectiveChromiumIdentityKeepsPlatformAndLocaleConsistent(t *testing.T)
 		"navigator.languages": []any{"en-US", "en"},
 	}
 	userAgent := effectiveChromiumUserAgent(fp, "Linux aarch64")
-	if !strings.Contains(userAgent, "Linux aarch64") {
-		t.Fatalf("user agent = %q, want Linux arm64 default", userAgent)
+	if !strings.Contains(userAgent, "X11; Linux x86_64") {
+		t.Fatalf("user agent = %q, want the reduced Linux UA", userAgent)
 	}
 	if got := effectiveChromiumAcceptLanguage(fp, "zh-TW"); got != "zh-TW,zh;q=0.9" {
 		t.Fatalf("accept language = %q, want zh-TW,zh;q=0.9", got)
 	}
-	linux64 := "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
+	linux64 := "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 	fp["navigator.userAgent"] = linux64
 	fp["navigator.languages"] = []any{"zh-TW", "zh"}
 	if got := effectiveChromiumUserAgent(fp, "Linux aarch64"); got != linux64 {
@@ -2438,4 +2439,40 @@ func containsArg(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// Chrome's User-Agent reduction (see defaultChromiumUserAgent): what a real
+// Chromium 150 on Linux sends, on amd64 and arm64 alike.
+func TestReducedChromeIdentity(t *testing.T) {
+	for _, goarch := range []string{"amd64", "arm64"} {
+		platform, err := resolveChromiumFingerprintPlatform(nil, "linux", goarch)
+		if err != nil || platform != "Linux x86_64" {
+			t.Fatalf("%s: platform %q %v", goarch, platform, err)
+		}
+		persona, err := buildChromiumLaunchPersona(&profile.Profile{ID: "reduced-" + goarch, RuntimeID: "browseforge-chromium"},
+			bfruntime.BrowseForgeChromium, platform, "America/New_York", "en-US", "", goarch, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", goarch, err)
+		}
+		b := persona.Native.Browser
+		if b.UserAgent != "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36" {
+			t.Fatalf("%s: user agent %q", goarch, b.UserAgent)
+		}
+		if b.FullVersion != "150.0.7871.101" {
+			t.Fatalf("%s: full version %q", goarch, b.FullVersion)
+		}
+		if got := b.ClientHints.SecCHUA; got != `"Not;A=Brand";v="8", "Chromium";v="150"` {
+			t.Fatalf("%s: sec-ch-ua %s", goarch, got)
+		}
+		want := map[string]string{"amd64": "x86", "arm64": "arm"}[goarch]
+		if persona.Native.Platform.Platform != "Linux x86_64" || persona.Native.Platform.Arch != want {
+			t.Fatalf("%s: platform %#v", goarch, persona.Native.Platform)
+		}
+		if err := validateBrowseForgePersonaContract(persona.Native); err != nil {
+			t.Fatalf("%s: %v", goarch, err)
+		}
+		if _, ok := browseForgeChromiumHTTPHeaders(persona)["Sec-CH-Lang"]; ok {
+			t.Fatalf("%s: Sec-CH-Lang sent", goarch)
+		}
+	}
 }
