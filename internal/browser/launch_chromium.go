@@ -770,7 +770,7 @@ func buildChromiumLaunchPersona(p *profile.Profile, runtimeID bfruntime.ID, plat
 				Targets:                []string{"window", "same-origin-iframe", "sandbox-iframe", "nested-iframe", "dedicated-worker", "shared-worker", "service-worker", "offscreen-canvas-worker"},
 			},
 		},
-		NavigatorPlatform: platform,
+		NavigatorPlatform: nativePlatform.Platform, // Linux aarch64 is reduced to Linux x86_64
 		HasWebGLVendor:    hasWebGLVendor,
 		HasWebGLRenderer:  hasWebGLRenderer,
 		PluginsPDF:        cloakPluginsPDF(policy),
@@ -1017,16 +1017,23 @@ func browseForgePersonaSeed(p *profile.Profile) uint64 {
 	return seed
 }
 
+// chromiumFullVersion is the runtime's version. Chrome's User-Agent string
+// carries only the major version (User-Agent reduction, Chrome 101+); the
+// full version is for Client Hints.
+const chromiumFullVersion = "150.0.7871.101"
+
+// defaultChromiumUserAgent is the reduced User-Agent Chrome sends: a frozen
+// platform token (Linux is "X11; Linux x86_64" on every CPU, macOS is
+// "Intel Mac OS X 10_15_7" on Apple silicon) and MAJOR.0.0.0.
 func defaultChromiumUserAgent(platform string) string {
+	const version = "Chrome/150.0.0.0"
 	switch platform {
 	case "MacIntel":
-		return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
-	case "Linux aarch64":
-		return "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
-	case "Linux x86_64":
-		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
+		return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " + version + " Safari/537.36"
+	case "Linux x86_64", "Linux aarch64":
+		return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " + version + " Safari/537.36"
 	default:
-		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.7871.101 Safari/537.36"
+		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " + version + " Safari/537.36"
 	}
 }
 
@@ -1034,14 +1041,18 @@ func chromiumVersionFromUserAgent(userAgent string) string {
 	const token = "Chrome/"
 	idx := strings.Index(userAgent, token)
 	if idx < 0 {
-		return "150.0.7871.101"
+		return chromiumFullVersion
 	}
 	version := userAgent[idx+len(token):]
 	if end := strings.IndexAny(version, " )"); end >= 0 {
 		version = version[:end]
 	}
 	if version == "" {
-		return "150.0.7871.101"
+		return chromiumFullVersion
+	}
+	// A reduced User-Agent: Client Hints still report the full version.
+	if strings.HasSuffix(version, ".0.0.0") && chromiumMajorVersion(version) == chromiumMajorVersion(chromiumFullVersion) {
+		return chromiumFullVersion
 	}
 	return version
 }
@@ -1058,6 +1069,10 @@ func chromiumMajorVersion(fullVersion string) int {
 	return parsed
 }
 
+// chromiumBrandVersions is the brand list a Chromium build sends, as the
+// runtime's own navigator.userAgentData reports it: the runtime is built
+// unbranded and has no Widevine, so claiming Google Chrome in Sec-CH-UA
+// would contradict JavaScript.
 func chromiumBrandVersions(fullVersion string) []browseForgeNativeBrandVersion {
 	major := strconv.Itoa(chromiumMajorVersion(fullVersion))
 	return []browseForgeNativeBrandVersion{
@@ -1066,12 +1081,16 @@ func chromiumBrandVersions(fullVersion string) []browseForgeNativeBrandVersion {
 	}
 }
 
+func isGreaseBrand(brand string) bool {
+	return strings.HasPrefix(brand, "Not") && strings.HasSuffix(brand, "Brand") && brand != "Chromium"
+}
+
 func chromiumFullVersionList(brandVersions []browseForgeNativeBrandVersion, fullVersion string) []browseForgeNativeBrandVersion {
 	out := make([]browseForgeNativeBrandVersion, 0, len(brandVersions))
 	for _, brand := range brandVersions {
 		version := fullVersion
-		if brand.Brand == "Not;A=Brand" {
-			version = "8.0.0.0"
+		if isGreaseBrand(brand.Brand) {
+			version = brand.Version + ".0.0.0"
 		}
 		out = append(out, browseForgeNativeBrandVersion{Brand: brand.Brand, Version: version})
 	}
@@ -1104,43 +1123,20 @@ func browseForgeChromiumHTTPHeaders(persona chromiumLaunchPersona) map[string]st
 	if native.Locale.AcceptLanguage != "" {
 		headers["Accept-Language"] = native.Locale.AcceptLanguage
 	}
+	// Only the low-entropy hints Chrome sends on every request. The others
+	// (full version list, platform version, arch, bitness, model, form
+	// factors) go out only after a site asks with Accept-CH; the runtime
+	// answers those from the --fingerprint-ua-* switches. Sending them
+	// unasked is what no real Chrome does.
 	hints := native.Browser.ClientHints
 	if hints.SecCHUA != "" {
 		headers["Sec-CH-UA"] = hints.SecCHUA
 	}
-	if hints.SecCHUAFullVersion != "" {
-		headers["Sec-CH-UA-Full-Version-List"] = hints.SecCHUAFullVersion
-	}
+	headers["Sec-CH-UA-Mobile"] = secCHBool(hints.Mobile)
 	if hints.Platform != "" {
 		headers["Sec-CH-UA-Platform"] = strconv.Quote(hints.Platform)
 	}
-	if hints.PlatformVersion != "" {
-		headers["Sec-CH-UA-Platform-Version"] = strconv.Quote(hints.PlatformVersion)
-	}
-	if hints.Architecture != "" {
-		headers["Sec-CH-UA-Arch"] = strconv.Quote(hints.Architecture)
-	}
-	if hints.Bitness != "" {
-		headers["Sec-CH-UA-Bitness"] = strconv.Quote(hints.Bitness)
-	}
-	headers["Sec-CH-UA-Mobile"] = secCHBool(hints.Mobile)
-	if hints.Model != "" {
-		headers["Sec-CH-UA-Model"] = strconv.Quote(hints.Model)
-	}
-	if len(hints.FormFactors) > 0 {
-		quoted := make([]string, 0, len(hints.FormFactors))
-		for _, formFactor := range hints.FormFactors {
-			if formFactor != "" {
-				quoted = append(quoted, strconv.Quote(formFactor))
-			}
-		}
-		if len(quoted) > 0 {
-			headers["Sec-CH-UA-Form-Factors"] = strings.Join(quoted, ", ")
-		}
-	}
-	if native.Locale.SecCHLang != "" {
-		headers["Sec-CH-Lang"] = native.Locale.SecCHLang
-	}
+	// No Sec-CH-Lang: it is a proposal shipped Chrome does not send.
 	return headers
 }
 
@@ -1182,9 +1178,16 @@ func nativePersonaPlatform(platform, goarch string) (browseForgeNativePlatform, 
 		}
 		return browseForgeNativePlatform{OS: "macos", Arch: arch, Platform: "MacIntel", PlatformCH: "macOS", PlatformVersion: platformVersion("macos"), Mobile: false, Bitness: "64", Model: "", FormFactors: desktop}, nil
 	case "Linux x86_64":
-		return browseForgeNativePlatform{OS: "linux", Arch: "x86", Platform: "Linux x86_64", PlatformCH: "Linux", PlatformVersion: platformVersion("linux"), Mobile: false, Bitness: "64", Model: "", FormFactors: desktop}, nil
+		// Chrome reports Linux x86_64 on every CPU; only the Client Hint
+		// architecture tells arm, as MacIntel does on Apple silicon.
+		arch := "x86"
+		if goarch == "arm64" {
+			arch = "arm"
+		}
+		return browseForgeNativePlatform{OS: "linux", Arch: arch, Platform: "Linux x86_64", PlatformCH: "Linux", PlatformVersion: platformVersion("linux"), Mobile: false, Bitness: "64", Model: "", FormFactors: desktop}, nil
 	case "Linux aarch64":
-		return browseForgeNativePlatform{OS: "linux", Arch: "arm", Platform: "Linux aarch64", PlatformCH: "Linux", PlatformVersion: platformVersion("linux"), Mobile: false, Bitness: "64", Model: "", FormFactors: desktop}, nil
+		// Older configurations: Chrome on arm64 Linux reports Linux x86_64.
+		return browseForgeNativePlatform{OS: "linux", Arch: "arm", Platform: "Linux x86_64", PlatformCH: "Linux", PlatformVersion: platformVersion("linux"), Mobile: false, Bitness: "64", Model: "", FormFactors: desktop}, nil
 	default:
 		return browseForgeNativePlatform{}, fmt.Errorf("chromium native persona platform %q is not supported", platform)
 	}
@@ -1204,7 +1207,7 @@ func validateBrowseForgeNativePersonaPlatform(platform browseForgeNativePlatform
 			return nil
 		}
 	case "linux":
-		if ((platform.Platform == "Linux x86_64" && platform.Arch == "x86") || (platform.Platform == "Linux aarch64" && platform.Arch == "arm")) && platform.PlatformCH == "Linux" && !platform.Mobile && platform.Model == "" {
+		if ((platform.Platform == "Linux x86_64" && (platform.Arch == "x86" || platform.Arch == "arm")) || (platform.Platform == "Linux aarch64" && platform.Arch == "arm")) && platform.PlatformCH == "Linux" && !platform.Mobile && platform.Model == "" {
 			return nil
 		}
 	}
@@ -1263,9 +1266,9 @@ func validateBrowseForgePersonaContract(cfg browseForgeNativePersonaConfig) erro
 	if cfg.Browser.ClientHints.PlatformVersion != cfg.Platform.PlatformVersion {
 		return fmt.Errorf("persona contract mismatch: Sec-CH-UA-Platform-Version %q does not match platform_version %q", cfg.Browser.ClientHints.PlatformVersion, cfg.Platform.PlatformVersion)
 	}
-	if x64UserAgent(cfg.Browser.UserAgent) && cfg.Browser.ClientHints.Architecture == "arm" {
-		return fmt.Errorf("persona contract mismatch: x64 user-agent cannot use ARM UA-CH architecture")
-	}
+	// No check of the User-Agent's CPU against Sec-CH-UA-Arch: the reduced
+	// User-Agent says x86_64/x64/Intel on arm machines too (Chrome on arm64
+	// Linux, Windows on ARM, Apple silicon); only the Client Hint tells arm.
 	if cfg.Browser.ClientHints.Architecture != "" && cfg.Browser.ClientHints.Architecture != cfg.Platform.Arch {
 		return fmt.Errorf("persona contract mismatch: Sec-CH-UA-Arch %q does not match platform arch %q", cfg.Browser.ClientHints.Architecture, cfg.Platform.Arch)
 	}
@@ -2510,10 +2513,7 @@ func resolveChromiumFingerprintPlatform(policy *config.CloakBrowserConfig, goos,
 		case "darwin":
 			return "MacIntel", nil
 		case "linux":
-			if goarch == "arm64" {
-				return "Linux aarch64", nil
-			}
-			return "Linux x86_64", nil
+			return "Linux x86_64", nil // reduced, on arm64 too
 		default:
 			return "Win32", nil
 		}
@@ -2524,10 +2524,7 @@ func resolveChromiumFingerprintPlatform(policy *config.CloakBrowserConfig, goos,
 	case "macos":
 		return "MacIntel", nil
 	case "linux":
-		if goarch == "arm64" {
-			return "Linux aarch64", nil
-		}
-		return "Linux x86_64", nil
+		return "Linux x86_64", nil // reduced, on arm64 too
 	default:
 		return "", fmt.Errorf("chromium fingerprint_platform must be auto, macos, windows, or linux")
 	}
@@ -2544,9 +2541,7 @@ func userAgentMatchesPlatform(userAgent, platform string) bool {
 	switch platform {
 	case "MacIntel":
 		return strings.Contains(userAgent, "Macintosh")
-	case "Linux aarch64":
-		return strings.Contains(userAgent, "Linux aarch64")
-	case "Linux x86_64":
+	case "Linux x86_64", "Linux aarch64":
 		return strings.Contains(userAgent, "Linux x86_64")
 	default:
 		return strings.Contains(userAgent, "Windows NT")
